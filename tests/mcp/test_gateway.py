@@ -3,12 +3,14 @@ import asyncio
 import socket
 import time
 import os
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import Mock, patch, MagicMock, AsyncMock
 
 import anyio
+import click
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+from mcpuniverse.mcp import gateway as gateway_module
 from mcpuniverse.mcp.manager import MCPManager
-from mcpuniverse.mcp.gateway import Gateway, ServerConnector
+from mcpuniverse.mcp.gateway import Gateway, ServerConnector, ensure_port_available
 
 
 class TestGateway(unittest.IsolatedAsyncioTestCase):
@@ -492,6 +494,72 @@ class TestServerConnector(unittest.IsolatedAsyncioTestCase):
         except Exception:
             # May get other exceptions from the mock streams, that's ok
             pass
+
+
+class TestGatewayCliStartup(unittest.TestCase):
+    """Test gateway CLI startup edge cases."""
+
+    def test_ensure_port_available_raises_when_port_is_in_use(self):
+        """Port preflight should fail clearly when the gateway port is already occupied."""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("0.0.0.0", 0))
+            sock.listen(1)
+            port = sock.getsockname()[1]
+
+            with self.assertRaises(click.ClickException) as ctx:
+                ensure_port_available("0.0.0.0", port)
+
+        self.assertIn("address already in use", str(ctx.exception))
+
+    def test_main_fails_before_starting_servers_when_port_is_in_use(self):
+        """CLI should fail before spawning upstream servers if the gateway port is taken."""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("0.0.0.0", 0))
+            sock.listen(1)
+            port = sock.getsockname()[1]
+
+            with (
+                patch.object(Gateway, "build_starlette_app") as build_app_mock,
+                patch.object(Gateway, "cleanup", new_callable=AsyncMock) as cleanup_mock,
+            ):
+                with self.assertRaises(click.ClickException):
+                    gateway_module.main.callback(
+                        port=port,
+                        config="",
+                        mode="sse",
+                        servers="date,weather",
+                        max_connections=100,
+                        max_concurrent_requests=50,
+                        idle_timeout=300.0,
+                    )
+
+        build_app_mock.assert_not_called()
+        cleanup_mock.assert_awaited_once()
+
+    def test_main_cleans_up_when_uvicorn_fails(self):
+        """CLI should clean up spawned resources if uvicorn.run exits with an error."""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("0.0.0.0", 0))
+            port = sock.getsockname()[1]
+
+        with (
+            patch.object(Gateway, "build_starlette_app", return_value=MagicMock()) as build_app_mock,
+            patch.object(Gateway, "cleanup", new_callable=AsyncMock) as cleanup_mock,
+            patch("mcpuniverse.mcp.gateway.uvicorn.run", side_effect=RuntimeError("boom")),
+        ):
+            with self.assertRaises(RuntimeError):
+                gateway_module.main.callback(
+                    port=port,
+                    config="",
+                    mode="sse",
+                    servers="date",
+                    max_connections=100,
+                    max_concurrent_requests=50,
+                    idle_timeout=300.0,
+                )
+
+        build_app_mock.assert_called_once()
+        cleanup_mock.assert_awaited_once()
 
 
 class TestGatewayIdleTimeout(unittest.IsolatedAsyncioTestCase):

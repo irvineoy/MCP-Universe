@@ -5,6 +5,7 @@ Redesigned for high-concurrency RL training scenarios.
 # pylint: disable=broad-exception-caught,protected-access,no-value-for-parameter
 import asyncio
 import copy
+import errno
 import os
 import shutil
 import socket
@@ -32,6 +33,22 @@ from mcpuniverse.common.misc import AutodocABCMeta
 from mcpuniverse.mcp.client import safe_sse_client, is_safe_cleanup_error
 from mcpuniverse.mcp.config import ServerConfig
 from mcpuniverse.mcp.manager import MCPManager
+
+
+def ensure_port_available(host: str, port: int) -> None:
+    """Fail fast with a clear error when the gateway listen port is already taken."""
+    if port == 0:
+        return
+
+    with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
+        try:
+            sock.bind((host, port))
+        except OSError as exc:
+            error_msg = "address already in use" if exc.errno == errno.EADDRINUSE else str(exc)
+            raise click.ClickException(
+                f"Cannot start MCP gateway on {host}:{port}: {error_msg}. "
+                "Choose another --port or stop the existing process."
+            ) from exc
 
 
 class ServerConnector(metaclass=AutodocABCMeta):
@@ -753,8 +770,14 @@ def main(port: int, config: str, mode: str, servers: str, max_connections: int, 
         idle_timeout=idle_timeout if idle_timeout > 0 else None,
     )
     servers_list = [s.strip() for s in servers.split(",") if s.strip()] if servers is not None else None
-    app = gateway.build_starlette_app(mode=mode, servers=servers_list)
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    host = "0.0.0.0"
+
+    try:
+        ensure_port_available(host=host, port=port)
+        app = gateway.build_starlette_app(mode=mode, servers=servers_list)
+        uvicorn.run(app, host=host, port=port)
+    finally:
+        asyncio.run(gateway.cleanup())
 
 
 if __name__ == "__main__":

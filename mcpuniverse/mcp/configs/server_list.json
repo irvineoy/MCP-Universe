@@ -250,6 +250,23 @@
     }
   },
 
+  "rocm-tools": {
+    "stdio": {
+      "command": "/root/MCP-Universe/.venv/bin/python3",
+      "args": [
+        "-m", "mcpuniverse.mcp.servers.rocm_tools"
+      ]
+    },
+    "sse": {
+      "command": "/root/MCP-Universe/.venv/bin/python3",
+      "args": [
+        "-m", "mcpuniverse.mcp.servers.rocm_tools",
+        "--transport", "sse",
+        "--port", "{{PORT}}"
+      ]
+    }
+  },
+
   "yfinance": {
     "stdio": {
       "command": "python3",
