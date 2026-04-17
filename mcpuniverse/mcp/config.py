@@ -6,6 +6,7 @@ command configurations and server configurations.
 """
 import os
 import re
+import sys
 from typing import List, Dict, Optional
 from dataclasses import dataclass, field
 from jinja2 import Environment, meta
@@ -29,14 +30,21 @@ class CommandConfig(BaseConfig):
 
     def render_template(self, params: Dict):
         """
-        Render the command arguments using the provided parameters.
+        Render the command and arguments using the provided parameters.
 
-        This method processes the command arguments, replacing any template
+        This method processes the command and arguments, replacing any template
         variables with values from the provided parameters.
 
         Args:
             params (Dict): A dictionary of parameter names and values.
         """
+        if isinstance(self.command, str):
+            env = Environment(trim_blocks=True, lstrip_blocks=True)
+            template = env.from_string(self.command)
+            undefined_vars = meta.find_undeclared_variables(env.parse(self.command))
+            d = {var: params.get(var, f"{{{{ {var} }}}}") for var in undefined_vars}
+            self.command = template.render(**d)
+
         new_args = []
         for arg in self.args:
             if isinstance(arg, str):
@@ -57,7 +65,13 @@ class CommandConfig(BaseConfig):
         Returns:
             List[str]: A list of unspecified parameter names.
         """
-        return [arg for arg in self.args if re.findall(r"\{\{.*?\}\}", "".join(arg.strip().split()))]
+        unspecified = []
+        if isinstance(self.command, str) and re.findall(r"\{\{.*?\}\}", "".join(self.command.strip().split())):
+            unspecified.append(self.command)
+        unspecified.extend(
+            [arg for arg in self.args if re.findall(r"\{\{.*?\}\}", "".join(arg.strip().split()))]
+        )
+        return unspecified
 
 
 @dataclass
@@ -94,6 +108,9 @@ class ServerConfig(BaseConfig):
                 If None, only the current environment variables are used.
         """
         env_params = dict(os.environ)
+        # Fall back to the current interpreter so local tests and dev runs
+        # can spawn stdio servers even when MCPUNIVERSE_PYTHON is unset.
+        env_params.setdefault("MCPUNIVERSE_PYTHON", sys.executable or "python3")
         if params is not None:
             env_params.update(params)
 

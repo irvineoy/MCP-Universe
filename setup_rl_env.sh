@@ -10,6 +10,7 @@ if [[ ! -f "${VENV_DIR}/bin/activate" ]]; then
 fi
 
 source "${VENV_DIR}/bin/activate"
+export MCPUNIVERSE_PYTHON="${VENV_DIR}/bin/python3"
 export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx942}"
 
 exec python -m mcpuniverse.mcp.gateway \

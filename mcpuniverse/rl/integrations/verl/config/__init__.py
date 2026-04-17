@@ -1,4 +1,0 @@
-"""
-VERL integration configuration.
-"""
-

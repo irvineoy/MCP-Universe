@@ -1,5 +1,3 @@
-DB_URL=postgresql://root:secret@localhost:5432/mcpuniverse?sslmode=disable
-
 SHELL := /bin/bash
 PYTHON_VERSION ?= 3.12
 VENV_DIR ?= .venv
@@ -50,44 +48,6 @@ export MAX_JOBS ?= 8
 export HIP_FORCE_DEV_KERNARG ?= 1
 export HSA_NO_SCRATCH_RECLAIM ?= 1
 
-test:
-	PYTHONPATH=. pytest tests/
-
-sqlc:
-	sqlc generate
-
-redis:
-	docker run --name redis -p 6379:6379 -d redis:7.2-alpine
-
-dropredis:
-	docker stop redis
-	docker container rm redis
-
-postgres:
-	docker run --name postgres -p 5432:5432 -e POSTGRES_USER=root -e POSTGRES_PASSWORD=secret -d postgres:15.13-alpine
-
-droppostgres:
-	docker stop postgres
-	docker container rm postgres
-
-createdb:
-	docker exec -it postgres createdb --username=root --owner=root mcpuniverse
-
-dropdb:
-	docker exec -it postgres dropdb mcpuniverse
-
-new_migration:
-	migrate create -ext sql -dir mcpuniverse/app/db/migration -seq $(name)
-
-migrateup:
-	migrate -path mcpuniverse/app/db/migration -database "$(DB_URL)" -verbose up
-
-migratedown:
-	migrate -path mcpuniverse/app/db/migration -database "$(DB_URL)" -verbose down
-
-dashboard:
-	PYTHONPATH=. uvicorn mcpuniverse.dashboard.app:app
-
 setup: setup-venv
 
 setup-venv:
@@ -128,6 +88,13 @@ setup-rocprof-compute:
 	@python3 -m pip install --user --break-system-packages -r /opt/rocm/libexec/rocprofiler-compute/requirements.txt
 	@echo "rocprof-compute dependencies installed."
 
+run-gateway:
+	./setup_rl_env.sh
+
+smoke:
+	bash -n setup_rl_env.sh
+	$(VENV_PYTHON) -m py_compile mcpuniverse/common/*.py mcpuniverse/callbacks/base.py mcpuniverse/mcp/*.py mcpuniverse/mcp/servers/google_search/*.py mcpuniverse/mcp/servers/python_code_sandbox/*.py mcpuniverse/mcp/servers/rocm_tools/*.py
+
 cleanup-venv:
 	@echo "Removing virtual environment..."
 	@rm -rf $(VENV_DIR)
@@ -137,18 +104,4 @@ ACTIVATE_VENV_CMD = exec bash -c "source $(VENV_DIR)/bin/activate && exec bash"
 act:
 	$(ACTIVATE_VENV_CMD)
 
-kafka:
-	docker run --name kafka -p 9092:9092 -d apache/kafka:4.1.0
-
-dropkafka:
-	docker stop kafka
-	docker container rm kafka
-
-rabbitmq:
-	docker run --name rabbitmq -p 5672:5672 -p 15672:15672 -d rabbitmq:4.1.4-management
-
-droprabbitmq:
-	docker stop rabbitmq
-	docker container rm rabbitmq
-
-.PHONY: test sqlc redis dropredis postgres droppostgres createdb dropdb new_migration migrateup migratedown dashboard setup setup-venv setup-rocprof-compute cleanup-venv act kafka dropkafka rabbitmq droprabbitmq
+.PHONY: setup setup-venv setup-rocprof-compute run-gateway smoke cleanup-venv act

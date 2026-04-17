@@ -76,44 +76,6 @@ class BaseCallback(metaclass=AutodocABCMeta):
             self._logger.error("Callback error: %s", str(e))
 
 
-class DefaultCallback(BaseCallback):
-    """
-    A default callback which does nothing.
-    """
-
-    def call(self, message: CallbackMessage, **kwargs):
-        """Process the input message."""
-
-    async def call_async(self, message: CallbackMessage, **kwargs):
-        """Process the input message."""
-
-
-class Printer(BaseCallback):
-    """
-    Print call messages.
-    """
-
-    def __init__(self, message_types: List[str] = None):
-        super().__init__()
-        types = [x.value for x in list(MessageType)]
-        if message_types is None:
-            message_types = types
-        for t in message_types:
-            if t not in types:
-                raise ValueError(f"Invalid message type: {t}")
-        self._message_types = message_types
-
-    def call(self, message: CallbackMessage, **kwargs):
-        """Print call messages."""
-        if message.type.value not in self._message_types:
-            return
-        print(message.model_dump(mode="json"))
-
-    async def call_async(self, message: CallbackMessage, **kwargs):
-        """Print call messages asynchronously."""
-        self.call(message, **kwargs)
-
-
 def send_message(callbacks: BaseCallback | List[BaseCallback], message: CallbackMessage):
     """Send a message to all the callbacks"""
     if message.timestamp == 0:
@@ -124,15 +86,3 @@ def send_message(callbacks: BaseCallback | List[BaseCallback], message: Callback
         callbacks = [callbacks]
     for callback in callbacks:
         callback(message)
-
-
-async def send_message_async(callbacks: BaseCallback | List[BaseCallback], message: CallbackMessage):
-    """Send a message to all the callbacks asynchronously"""
-    if message.timestamp == 0:
-        message.timestamp = datetime.datetime.now().timestamp()
-    if callbacks is None:
-        return
-    if isinstance(callbacks, BaseCallback):
-        callbacks = [callbacks]
-    for callback in callbacks:
-        await callback.call_async(message)

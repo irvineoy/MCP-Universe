@@ -1,11 +1,19 @@
 """MCP server for executing Python code in a secure Docker sandbox."""
-import asyncio
 import os
 import click
-import requests
+import httpx
 from mcp.server.fastmcp import FastMCP
 
 from mcpuniverse.common.logger import get_logger
+
+
+async def _post_execution_request(container_url: str, code: str, timeout: int) -> httpx.Response:
+    """Send a code execution request to the sandbox backend."""
+    async with httpx.AsyncClient(timeout=timeout + 10) as client:
+        return await client.post(
+            f"{container_url}/execute",
+            json={"code": code, "timeout": timeout},
+        )
 
 
 def build_server(port: int) -> FastMCP:
@@ -44,14 +52,7 @@ def build_server(port: int) -> FastMCP:
         timeout = 300
 
         try:
-            # Use requests.post instead of aiohttp
-            # Run in thread pool to avoid blocking the event loop
-            response = await asyncio.to_thread(
-                requests.post,
-                f"{container_url}/execute",
-                json={"code": code, "timeout": timeout},
-                timeout=timeout + 10
-            )
+            response = await _post_execution_request(container_url, code, timeout)
 
             if response.status_code == 200:
                 result = response.json()
@@ -63,7 +64,7 @@ def build_server(port: int) -> FastMCP:
                 "error": f"HTTP error {response.status_code}: {response.text}"
             }
 
-        except requests.exceptions.Timeout:
+        except httpx.TimeoutException:
             return {
                 "success": False,
                 "exit_code": -1,

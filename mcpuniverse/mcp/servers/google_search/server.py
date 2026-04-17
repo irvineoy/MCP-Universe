@@ -13,7 +13,6 @@ from mcp.server.fastmcp import FastMCP
 from mcpuniverse.common.logger import get_logger
 
 SERP_API_BASE = "https://serpapi.com/search.json"
-API_KEY = os.environ.get("SERP_API_KEY", "")
 
 
 async def _search(
@@ -35,11 +34,12 @@ async def _search(
     all_items = []
     num_pages = int(math.ceil(num_items / 10))
     num_items_per_page = 10
+    api_key = os.environ.get("SERP_API_KEY", "")
 
     for page in range(num_pages):
         offset = page * num_items_per_page
         params = {
-            "api_key": API_KEY,
+            "api_key": api_key,
             "q": query,
             "location": location,
             "engine": engine,
@@ -100,7 +100,6 @@ def main(transport: str, port: str):
     :param port: Port for SSE.
     :param transport: The transport type, e.g., `stdio` or `sse`.
     """
-    print(f"Starting the MCP server on port {port} with transport {transport}")
     assert transport.lower() in ["stdio", "sse"], \
         "Transport should be `stdio` or `sse`"
     logger = get_logger("Service:google_search")
