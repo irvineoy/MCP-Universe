@@ -120,11 +120,24 @@ class SessionWorkspaceManager:
         cleanup_interval_s: float = DEFAULT_CLEANUP_INTERVAL_S,
         start_cleanup_thread: bool = True,
     ):
-        self.base_dir = Path(base_dir or os.environ.get("ROCM_TOOLS_BASE_DIR", DEFAULT_BASE_DIR)).resolve()
+        resolved_base_dir = (
+            base_dir
+            or os.environ.get("MCPUNIVERSE_SESSION_BASE_DIR")
+            or os.environ.get("ROCM_TOOLS_BASE_DIR", DEFAULT_BASE_DIR)
+        )
+        self.base_dir = Path(resolved_base_dir).resolve()
         self.base_dir.mkdir(parents=True, exist_ok=True)
-        self.session_ttl_s = int(os.environ.get("ROCM_TOOLS_SESSION_TTL_S", str(session_ttl_s)))
+        self.session_ttl_s = int(
+            os.environ.get(
+                "MCPUNIVERSE_SESSION_TTL_S",
+                os.environ.get("ROCM_TOOLS_SESSION_TTL_S", str(session_ttl_s)),
+            )
+        )
         self.cleanup_interval_s = float(
-            os.environ.get("ROCM_TOOLS_CLEANUP_INTERVAL_S", str(cleanup_interval_s))
+            os.environ.get(
+                "MCPUNIVERSE_SESSION_CLEANUP_INTERVAL_S",
+                os.environ.get("ROCM_TOOLS_CLEANUP_INTERVAL_S", str(cleanup_interval_s)),
+            )
         )
         self._sessions: Dict[str, SessionState] = {}
         self._lock = threading.RLock()
@@ -378,11 +391,47 @@ class SessionWorkspaceManager:
     def _require_session(self, session_id: str) -> SessionState:
         state = self._sessions.get(session_id)
         if state is None:
+            state = self._load_session_from_disk(session_id)
+            if state is not None:
+                self._sessions[session_id] = state
+        if state is None:
             raise SessionNotFoundError(
                 f"Unknown session '{session_id}'.",
                 {"session_id": session_id},
             )
         return state
+
+    def _load_session_from_disk(self, session_id: str) -> Optional[SessionState]:
+        session_file = self.base_dir / session_id / "session.json"
+        if not session_file.is_file():
+            return None
+
+        try:
+            payload = json.loads(session_file.read_text(encoding="utf-8"))
+            budget_payload = payload["budget"]
+            created_at = float(payload["created_at"])
+            last_activity_at = float(payload["last_activity_at"])
+            now_real = time.time()
+            now_mono = time.monotonic()
+            created_monotonic = now_mono - max(0.0, now_real - created_at)
+            last_activity_monotonic = now_mono - max(0.0, now_real - last_activity_at)
+            return SessionState(
+                session_id=str(payload["session_id"]),
+                workspace_root=str((self.base_dir / session_id).resolve()),
+                created_at=created_at,
+                created_monotonic=created_monotonic,
+                last_activity_at=last_activity_at,
+                last_activity_monotonic=last_activity_monotonic,
+                released_at=payload.get("released_at"),
+                tool_calls_used=int(payload["tool_calls_used"]),
+                budget=ToolBudget(
+                    max_tool_calls=int(budget_payload["max_tool_calls"]),
+                    max_wallclock_s=int(budget_payload["max_wallclock_s"]),
+                    per_tool_timeout_s=int(budget_payload["per_tool_timeout_s"]),
+                ),
+            )
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return None
 
     def _budget_state_locked(self, state: SessionState) -> Dict[str, Any]:
         elapsed_s = max(0.0, time.monotonic() - state.created_monotonic)
@@ -1000,6 +1049,136 @@ class ROCmToolService:
             result["working_dir"] = working_dir
         return result
 
+    async def benchmark_compare(
+        self,
+        session_id: str,
+        current_report_path: Optional[str] = None,
+        baseline_report_path: Optional[str] = None,
+        current_metrics: Optional[Dict[str, Any]] = None,
+        baseline_metrics: Optional[Dict[str, Any]] = None,
+        metric_path: str = "/summary/median_ms",
+        metric_name: str = "execution_time_ms",
+        lower_is_better: bool = True,
+        min_samples: int = 1,
+    ) -> Dict[str, Any]:
+        if current_report_path is None and current_metrics is None:
+            return self._error_response(
+                InvalidArgumentsError(
+                    "Provide either current_report_path or current_metrics for benchmark comparison."
+                ),
+                session_id=session_id,
+            )
+        if baseline_report_path is None and baseline_metrics is None:
+            return self._error_response(
+                InvalidArgumentsError(
+                    "Provide either baseline_report_path or baseline_metrics for benchmark comparison."
+                ),
+                session_id=session_id,
+            )
+        if not isinstance(metric_path, str) or not metric_path.startswith("/"):
+            return self._error_response(
+                InvalidArgumentsError("metric_path must be a JSON pointer string starting with '/'."),
+                session_id=session_id,
+            )
+        if not isinstance(metric_name, str) or not metric_name.strip():
+            return self._error_response(
+                InvalidArgumentsError("metric_name must be a non-empty string."),
+                session_id=session_id,
+            )
+        if not isinstance(lower_is_better, bool):
+            return self._error_response(
+                InvalidArgumentsError("lower_is_better must be a boolean."),
+                session_id=session_id,
+            )
+        if not isinstance(min_samples, int) or min_samples <= 0:
+            return self._error_response(
+                InvalidArgumentsError("min_samples must be a positive integer."),
+                session_id=session_id,
+            )
+        if current_metrics is not None and not isinstance(current_metrics, dict):
+            return self._error_response(
+                InvalidArgumentsError("current_metrics must be a dictionary when provided."),
+                session_id=session_id,
+            )
+        if baseline_metrics is not None and not isinstance(baseline_metrics, dict):
+            return self._error_response(
+                InvalidArgumentsError("baseline_metrics must be a dictionary when provided."),
+                session_id=session_id,
+            )
+
+        try:
+            call_context = self.workspace_manager.prepare_tool_call(
+                session_id=session_id,
+                tool_name="benchmark_compare",
+            )
+            resolved_current_metrics = current_metrics or self._require_json_artifact(
+                session_id=session_id,
+                artifact_path=current_report_path,
+            )
+            resolved_baseline_metrics = baseline_metrics or self._require_json_artifact(
+                session_id=session_id,
+                artifact_path=baseline_report_path,
+            )
+            current_value = self._extract_numeric_json_pointer(resolved_current_metrics, metric_path)
+            baseline_value = self._extract_numeric_json_pointer(resolved_baseline_metrics, metric_path)
+        except ROCmToolError as exc:
+            return self._error_response(exc, session_id=session_id)
+
+        delta = current_value - baseline_value
+        delta_pct = None if baseline_value == 0 else (delta / baseline_value) * 100.0
+        ratio = None if baseline_value == 0 else current_value / baseline_value
+        speedup = self._compute_speedup(
+            baseline_value=baseline_value,
+            current_value=current_value,
+            lower_is_better=lower_is_better,
+        )
+        current_samples = self._extract_sample_count(resolved_current_metrics)
+        baseline_samples = self._extract_sample_count(resolved_baseline_metrics)
+        stable = self._is_stable_compare(current_samples, baseline_samples, min_samples)
+
+        current_source = (
+            "current_metrics" if current_metrics is not None else current_report_path
+        )
+        baseline_source = (
+            "baseline_metrics" if baseline_metrics is not None else baseline_report_path
+        )
+        ratio_text = "n/a" if ratio is None else f"{ratio:.6f}"
+        speedup_text = "n/a" if speedup is None else f"{speedup:.6f}x"
+        compare_summary = (
+            f"{metric_name}: baseline={baseline_value:.6f}, current={current_value:.6f}, "
+            f"ratio={ratio_text}, speedup={speedup_text}, stable={stable}"
+        )
+
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "tool_name": "benchmark_compare",
+            "metric_name": metric_name,
+            "metric_path": metric_path,
+            "baseline_value": baseline_value,
+            "current_value": current_value,
+            "delta": delta,
+            "delta_pct": delta_pct,
+            "ratio": ratio,
+            "speedup": speedup,
+            "lower_is_better": lower_is_better,
+            "samples": {
+                "baseline": baseline_samples,
+                "current": current_samples,
+            },
+            "stable": stable,
+            "min_samples": min_samples,
+            "current_source": current_source,
+            "baseline_source": baseline_source,
+            "compare_summary": compare_summary,
+            "budget_state": call_context.budget_state,
+            "artifacts": self._collect_artifacts(
+                session_id,
+                [path for path in [current_report_path, baseline_report_path] if path],
+            ),
+            "error": None,
+        }
+
     async def _execute_command(
         self,
         session_id: str,
@@ -1191,6 +1370,17 @@ class ROCmToolService:
         except (ROCmToolError, json.JSONDecodeError, OSError):
             return None
 
+    def _require_json_artifact(self, session_id: str, artifact_path: Optional[str]) -> Dict[str, Any]:
+        if not isinstance(artifact_path, str) or not artifact_path.strip():
+            raise InvalidArgumentsError("artifact_path must be a non-empty string.")
+        parsed = self._read_json_artifact(session_id, artifact_path)
+        if not isinstance(parsed, dict):
+            raise InvalidArgumentsError(
+                "Benchmark report must be a JSON object.",
+                {"artifact_path": artifact_path},
+            )
+        return parsed
+
     @staticmethod
     def _build_subcommand_result(argv: Sequence[str], command_result: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -1265,6 +1455,101 @@ class ROCmToolService:
             if not isinstance(item, str):
                 return InvalidArgumentsError("extra_env values must be strings.")
         return None
+
+    @staticmethod
+    def _extract_numeric_json_pointer(document: Any, pointer: str) -> float:
+        target = ROCmToolService._resolve_json_pointer(document, pointer)
+        if isinstance(target, bool) or not isinstance(target, (int, float)):
+            raise InvalidArgumentsError(
+                "Resolved benchmark metric is not numeric.",
+                {"metric_path": pointer, "resolved_type": type(target).__name__},
+            )
+        return float(target)
+
+    @staticmethod
+    def _resolve_json_pointer(document: Any, pointer: str) -> Any:
+        if pointer == "":
+            return document
+        if not pointer.startswith("/"):
+            raise InvalidArgumentsError("JSON pointer must start with '/'.", {"pointer": pointer})
+
+        current = document
+        for raw_part in pointer.split("/")[1:]:
+            part = raw_part.replace("~1", "/").replace("~0", "~")
+            if isinstance(current, list):
+                try:
+                    index = int(part)
+                except ValueError as exc:
+                    raise InvalidArgumentsError(
+                        "JSON pointer path segment is not a valid list index.",
+                        {"pointer": pointer, "segment": part},
+                    ) from exc
+                if index < 0 or index >= len(current):
+                    raise InvalidArgumentsError(
+                        "JSON pointer list index is out of range.",
+                        {"pointer": pointer, "segment": part},
+                    )
+                current = current[index]
+            elif isinstance(current, dict):
+                if part not in current:
+                    raise InvalidArgumentsError(
+                        "JSON pointer key not found in artifact.",
+                        {"pointer": pointer, "segment": part},
+                    )
+                current = current[part]
+            else:
+                raise InvalidArgumentsError(
+                    "JSON pointer traverses a non-container value.",
+                    {"pointer": pointer, "segment": part},
+                )
+        return current
+
+    @staticmethod
+    def _extract_sample_count(document: Dict[str, Any]) -> Optional[int]:
+        candidates = [
+            document.get("sample_count"),
+            document.get("num_samples"),
+            document.get("count"),
+        ]
+        summary = document.get("summary")
+        if isinstance(summary, dict):
+            candidates.extend(
+                [
+                    summary.get("sample_count"),
+                    summary.get("num_samples"),
+                    summary.get("count"),
+                ]
+            )
+        for candidate in candidates:
+            if isinstance(candidate, bool):
+                continue
+            if isinstance(candidate, int) and candidate >= 0:
+                return candidate
+            if isinstance(candidate, float) and candidate >= 0 and candidate.is_integer():
+                return int(candidate)
+        return None
+
+    @staticmethod
+    def _is_stable_compare(
+        current_samples: Optional[int],
+        baseline_samples: Optional[int],
+        min_samples: int,
+    ) -> bool:
+        if current_samples is None or baseline_samples is None:
+            return min_samples <= 1
+        return current_samples >= min_samples and baseline_samples >= min_samples
+
+    @staticmethod
+    def _compute_speedup(
+        baseline_value: float,
+        current_value: float,
+        lower_is_better: bool,
+    ) -> Optional[float]:
+        if baseline_value <= 0 or current_value <= 0:
+            return None
+        if lower_is_better:
+            return baseline_value / current_value
+        return current_value / baseline_value
 
     def _error_response(self, exc: ROCmToolError, session_id: Optional[str] = None) -> Dict[str, Any]:
         resolved_session_id = session_id or exc.details.get("session_id")

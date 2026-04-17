@@ -28,6 +28,7 @@ class TestROCmToolsRegistration(unittest.IsolatedAsyncioTestCase):
                 "task_phase_run",
                 "rocprofv3_profile",
                 "rocprof_compute_analyze",
+                "benchmark_compare",
             },
         )
 

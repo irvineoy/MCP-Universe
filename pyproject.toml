@@ -10,7 +10,7 @@ authors = [
 ]
 description = "Remote ROCm MCP gateway and tool plane for AMD GPU RL environments"
 readme = "README.md"
-license = {text = "Apache 2.0"}
+license = "Apache-2.0"
 keywords = [
     "MCP",
     "ROCm",

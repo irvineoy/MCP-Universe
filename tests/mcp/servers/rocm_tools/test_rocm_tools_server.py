@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from mcpuniverse.mcp.servers.repo_tools.server import build_server as build_repo_server
 from mcpuniverse.mcp.servers.rocm_tools.server import build_server
 from mcpuniverse.mcp.servers.rocm_tools.workspace_manager import (
     ROCmToolService,
@@ -70,6 +71,7 @@ class TestROCmToolsServer(unittest.IsolatedAsyncioTestCase):
                 "task_phase_run",
                 "rocprofv3_profile",
                 "rocprof_compute_analyze",
+                "benchmark_compare",
             },
         )
 
@@ -506,6 +508,59 @@ class TestROCmToolsServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["artifacts"][0]["path"], "profiles/rocprof_compute")
         self.assertTrue(payload["artifacts"][0]["exists"])
         self.assertTrue(payload["artifacts"][0]["is_dir"])
+
+    async def test_benchmark_compare_reads_session_created_by_repo_tools(self):
+        repo_workspace_manager = SessionWorkspaceManager(
+            base_dir=self.temp_dir.name,
+            session_ttl_s=60,
+            cleanup_interval_s=3600.0,
+            start_cleanup_thread=False,
+        )
+        repo_server = build_repo_server(
+            port=12346,
+            workspace_manager=repo_workspace_manager,
+        )
+        rocm_workspace_manager = SessionWorkspaceManager(
+            base_dir=self.temp_dir.name,
+            session_ttl_s=60,
+            cleanup_interval_s=3600.0,
+            start_cleanup_thread=False,
+        )
+        rocm_server = build_server(
+            port=12347,
+            workspace_manager=rocm_workspace_manager,
+            service=ROCmToolService(rocm_workspace_manager),
+        )
+
+        try:
+            create_payload = _extract_payload(await repo_server.call_tool("create_session", arguments={"per_tool_timeout_s": 12}))
+            session_id = create_payload["session_id"]
+
+            payload = _extract_payload(
+                await rocm_server.call_tool(
+                    "benchmark_compare",
+                    arguments={
+                        "session_id": session_id,
+                        "current_metrics": {"summary": {"median_ms": 8.0}, "sample_count": 5},
+                        "baseline_metrics": {"summary": {"median_ms": 10.0}, "sample_count": 5},
+                        "metric_path": "/summary/median_ms",
+                        "metric_name": "median_ms",
+                        "lower_is_better": True,
+                        "min_samples": 3,
+                    },
+                )
+            )
+        finally:
+            repo_workspace_manager.close()
+            rocm_workspace_manager.close()
+
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["metric_name"], "median_ms")
+        self.assertEqual(payload["current_value"], 8.0)
+        self.assertEqual(payload["baseline_value"], 10.0)
+        self.assertAlmostEqual(payload["speedup"], 1.25, places=6)
+        self.assertTrue(payload["stable"])
+        self.assertIn("speedup=1.250000x", payload["compare_summary"])
 
 
 if __name__ == "__main__":

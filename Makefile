@@ -93,7 +93,7 @@ run-gateway:
 
 smoke:
 	bash -n setup_rl_env.sh
-	$(VENV_PYTHON) -m py_compile mcpuniverse/common/*.py mcpuniverse/callbacks/base.py mcpuniverse/mcp/*.py mcpuniverse/mcp/servers/google_search/*.py mcpuniverse/mcp/servers/python_code_sandbox/*.py mcpuniverse/mcp/servers/rocm_tools/*.py
+	$(VENV_PYTHON) -m py_compile mcpuniverse/common/*.py mcpuniverse/callbacks/base.py mcpuniverse/mcp/*.py mcpuniverse/mcp/servers/google_search/*.py mcpuniverse/mcp/servers/python_code_sandbox/*.py mcpuniverse/mcp/servers/repo_tools/*.py mcpuniverse/mcp/servers/rocm_tools/*.py
 
 cleanup-venv:
 	@echo "Removing virtual environment..."

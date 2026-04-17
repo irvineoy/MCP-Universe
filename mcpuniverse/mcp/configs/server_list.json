@@ -41,5 +41,21 @@
         "--port", "{{PORT}}"
       ]
     }
+  },
+  "repo-tools": {
+    "stdio": {
+      "command": "{{MCPUNIVERSE_PYTHON}}",
+      "args": [
+        "-m", "mcpuniverse.mcp.servers.repo_tools"
+      ]
+    },
+    "sse": {
+      "command": "{{MCPUNIVERSE_PYTHON}}",
+      "args": [
+        "-m", "mcpuniverse.mcp.servers.repo_tools",
+        "--transport", "sse",
+        "--port", "{{PORT}}"
+      ]
+    }
   }
 }

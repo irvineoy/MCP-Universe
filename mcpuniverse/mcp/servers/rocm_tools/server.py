@@ -285,6 +285,44 @@ def build_server(
             timeout_sec=timeout_sec,
         )
 
+    @mcp.tool()
+    async def benchmark_compare(
+        session_id: str,
+        current_report_path: str | None = None,
+        baseline_report_path: str | None = None,
+        current_metrics: dict | None = None,
+        baseline_metrics: dict | None = None,
+        metric_path: str = "/summary/median_ms",
+        metric_name: str = "execution_time_ms",
+        lower_is_better: bool = True,
+        min_samples: int = 1,
+    ) -> dict:
+        """
+        Compare a current benchmark report or metric object against a baseline.
+
+        Args:
+            session_id: Session identifier returned by create_session.
+            current_report_path: Optional workspace-relative JSON report path for the current run.
+            baseline_report_path: Optional workspace-relative JSON report path for the baseline.
+            current_metrics: Optional parsed metrics dictionary for the current run.
+            baseline_metrics: Optional parsed metrics dictionary for the baseline.
+            metric_path: JSON pointer locating the scalar metric to compare.
+            metric_name: Human-readable label for the metric in the response.
+            lower_is_better: Whether a lower value means better performance.
+            min_samples: Minimum sample count required on both sides for the comparison to be marked stable.
+        """
+        return await service.benchmark_compare(
+            session_id=session_id,
+            current_report_path=current_report_path,
+            baseline_report_path=baseline_report_path,
+            current_metrics=current_metrics,
+            baseline_metrics=baseline_metrics,
+            metric_path=metric_path,
+            metric_name=metric_name,
+            lower_is_better=lower_is_better,
+            min_samples=min_samples,
+        )
+
     return mcp
 
 
